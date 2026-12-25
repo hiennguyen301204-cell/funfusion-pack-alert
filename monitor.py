@@ -1,121 +1,103 @@
 
 import os
 import json
+import re
 import urllib.request
-import urllib.parse
+import urllib.error
 from pathlib import Path
 from datetime import datetime, timezone
-
-SHOP_ID = "1713414188"
-ITEM_ID = "55573139564"
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHAT_ID = os.environ["CHAT_ID"]
 
-STATE_FILE = Path("state/stock.json")
+URL = "https://shopee.vn/-Solo-pack-B%E1%BB%99-S%C6%B0u-T%E1%BA%ADp-%E1%BA%A2nh-Anh-T%C3%A0i-K26-%E2%80%93-Phi%C3%AAn-B%E1%BA%A3n-Gi%E1%BB%9Bi-H%E1%BA%A1n-V2-Official-Card-Funfusion-i.1713414188.55573139564"
 
-PRODUCT_URL = (
-    "https://shopee.vn/-Solo-pack-B%E1%BB%99-S%C6%B0u-T%E1%BA%ADp-"
-    "%E1%BA%A2nh-Anh-T%C3%A0i-K26-i.1713414188.55573139564"
-)
-
-API_URL = (
-    "https://shopee.vn/api/v4/item/get"
-    f"?itemid={ITEM_ID}&shopid={SHOP_ID}"
-)
-
-
-def get_stock():
-    request = urllib.request.Request(
-        API_URL,
-        headers={
-            "User-Agent": "Mozilla/5.0",
-            "Referer": PRODUCT_URL,
-            "Accept": "application/json"
-        }
-    )
-
-    with urllib.request.urlopen(request, timeout=20) as response:
-        data = json.loads(response.read().decode("utf-8"))
-
-    item = data.get("data")
-
-    if not item:
-        raise RuntimeError("Shopee không trả về dữ liệu sản phẩm")
-
-    models = item.get("models")
-
-    if isinstance(models, list) and models:
-        if not all("stock" in model for model in models):
-            raise RuntimeError("Không đọc được tồn kho các phân loại")
-
-        return sum(max(0, int(model["stock"])) for model in models)
-
-    if "stock" in item:
-        return max(0, int(item["stock"]))
-
-    raise RuntimeError("Không tìm thấy dữ liệu tồn kho")
+STATE = Path("state/stock.json")
 
 
 def send_telegram(message):
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+    import urllib.parse
 
-    body = urllib.parse.urlencode({
+    data = urllib.parse.urlencode({
         "chat_id": CHAT_ID,
         "text": message
     }).encode()
 
-    request = urllib.request.Request(url, data=body)
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+        data=data
+    )
 
-    with urllib.request.urlopen(request, timeout=20) as response:
-        result = json.loads(response.read().decode())
+    with urllib.request.urlopen(req, timeout=20) as r:
+        result = json.loads(r.read())
 
     if not result.get("ok"):
-        raise RuntimeError("Telegram gửi thông báo thất bại")
+        raise RuntimeError("Telegram notification failed")
 
 
-def load_state():
-    if STATE_FILE.exists():
-        return json.loads(STATE_FILE.read_text())
+def check_page():
+    req = urllib.request.Request(
+        URL,
+        headers={
+            "User-Agent": "Mozilla/5.0 (compatible; StockMonitor/1.0)",
+            "Accept": "text/html,application/xhtml+xml",
+            "Accept-Language": "vi-VN,vi;q=0.9"
+        }
+    )
 
-    return None
+    with urllib.request.urlopen(req, timeout=30) as response:
+        html = response.read().decode("utf-8", errors="replace")
 
+    if len(html) < 1000:
+        raise RuntimeError("Trang trả về không đủ dữ liệu")
 
-def save_state(available):
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    # Không kết luận hết hàng nếu trang thiếu thông tin.
+    text = re.sub(r"<[^>]+>", " ", html)
+    text = re.sub(r"\s+", " ", text).lower()
 
-    STATE_FILE.write_text(json.dumps({
-        "available": available
-    }))
+    sold_words = ["đã bán hết", "hết hàng", "sold out"]
+    buy_words = ["mua ngay", "thêm vào giỏ hàng"]
+
+    sold = any(word in text for word in sold_words)
+    buy = any(word in text for word in buy_words)
+
+    if sold and not buy:
+        return False
+
+    if buy and not sold:
+        return True
+
+    raise RuntimeError(
+        "Không xác định được trạng thái sản phẩm từ HTML"
+    )
 
 
 def main():
-    stock = get_stock()
-    available = stock > 0
+    available = check_page()
 
-    previous = load_state()
+    previous = None
 
-    print("Thời gian:", datetime.now(timezone.utc).isoformat())
-    print("Tồn kho:", stock)
+    if STATE.exists():
+        previous = json.loads(STATE.read_text())["available"]
 
-    if available and (previous is None or not previous["available"]):
-        message = (
-            "🚨 FUNFUSION PACK ĐÃ MỞ BÁN!\n\n"
+    if available and previous is False:
+        send_telegram(
+            "🚨 FUNFUSION PACK CÓ THỂ ĐÃ MỞ BÁN!\n\n"
             "Solo Pack K26 V2\n"
-            f"Tồn kho phát hiện: {stock}\n\n"
-            f"👉 Mua ngay: {PRODUCT_URL}"
+            "Hãy kiểm tra ngay trên Shopee:\n"
+            + URL
         )
 
-        send_telegram(message)
-        print("Đã gửi cảnh báo Telegram!")
-
-    elif not available:
-        print("Sản phẩm hiện hết hàng.")
+    elif previous is None:
+        print("Đã ghi nhận trạng thái ban đầu:", available)
 
     else:
-        print("Sản phẩm vẫn đang mở bán.")
+        print("Trạng thái không thay đổi:", available)
 
-    save_state(available)
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps({"available": available}))
+
+    print("Thời gian:", datetime.now(timezone.utc).isoformat())
 
 
 if __name__ == "__main__":
