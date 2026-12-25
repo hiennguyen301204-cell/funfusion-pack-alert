@@ -6,20 +6,34 @@ URL = "https://shopee.vn/-Solo-pack-B%E1%BB%99-S%C6%B0u-T%E1%BA%ADp-%E1%BA%A2nh-
 
 req = urllib.request.Request(
     URL,
-    headers={
-        "User-Agent": "Mozilla/5.0",
-        "Accept-Language": "vi-VN,vi;q=0.9"
-    }
+    headers={"User-Agent": "Mozilla/5.0"}
 )
 
-with urllib.request.urlopen(req, timeout=30) as response:
-    html = response.read().decode("utf-8", errors="replace")
+with urllib.request.urlopen(req, timeout=30) as r:
+    html = r.read().decode("utf-8", errors="replace")
 
-print("HTML length:", len(html))
-print("Title:", re.findall(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)[:1])
+patterns = [
+    "55573139564",
+    "1713414188",
+    "Funfusion",
+    "Anh Tài",
+    "itemid",
+    "shopid",
+    "og:title",
+    "__NEXT_DATA__",
+    "application/ld+json",
+    "price_min",
+    "stock"
+]
 
-for word in ["stock", "sold out", "hết hàng", "mua ngay", "price"]:
-    print(word, ":", word.lower() in html.lower())
+for word in patterns:
+    print(
+        word,
+        "=>",
+        len(re.findall(re.escape(word), html, re.I))
+    )
 
-print("HTML preview:")
-print(html[:1500])
+print("\nCác thẻ meta:")
+for tag in re.findall(r'<meta[^>]+>', html, re.I):
+    if any(x in tag.lower() for x in ["title", "description", "product"]):
+        print(tag[:500])
